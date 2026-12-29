@@ -284,7 +284,84 @@ func TestAutoclean(t *testing.T) {
 	require.Equal(t, []logMessage{
 		{OperationLink, ".fileB", "files", ""},
 		{OperationRemove, ".config/fileA", "", ""},
+		{OperationRemove, ".config/", "", ""},
 	}, logger.messages)
+}
+
+func TestRemoveDirectories(t *testing.T) {
+	fs := newFs(emptyConfig, []string{
+		"/home/test/dotfiles/files/.config/a/one",
+		"/home/test/dotfiles/files/.config/a/two",
+		"/home/test/dotfiles/files/.config/b/three",
+		"/home/test/dotfiles/files/.local/file",
+		"/home/test/.local/untracked",
+	})
+	dfm := newDfm(t, fs)
+	initialSync(t, dfm)
+	want := []logMessage{
+		{OperationRemove, ".config/a/one", "", ""},
+		{OperationRemove, ".config/a/two", "", ""},
+		{OperationRemove, ".config/a/", "", ""},
+		{OperationRemove, ".config/b/three", "", ""},
+		{OperationRemove, ".config/b/", "", ""},
+		{OperationRemove, ".config/", "", ""},
+		{OperationRemove, ".local/file", "", ""},
+	}
+
+	preview := newDfm(t, afero.NewReadOnlyFs(fs))
+	preview.DryRun = true
+	var logger testLog
+	preview.Logger = logger.log
+	require.NoError(t, preview.RemoveAll())
+	require.Equal(t, want, logger.messages)
+
+	logger.messages = nil
+	dfm.Logger = logger.log
+	require.NoError(t, dfm.RemoveAll())
+	require.Equal(t, want, logger.messages)
+	_, err := fs.Stat("/home/test/.config")
+	require.True(t, os.IsNotExist(err))
+	_, err = fs.Stat("/home/test/.local/untracked")
+	require.NoError(t, err)
+}
+
+func TestDryRunKeepsDirectoryWithNewFiles(t *testing.T) {
+	fs := newFs(emptyConfig, []string{"/home/test/dotfiles/files/.config/old"})
+	dfm := newDfm(t, fs)
+	initialSync(t, dfm)
+	require.NoError(t, fs.Rename(dfm.RepoPath("files", ".config/old"), dfm.RepoPath("files", ".config/new")))
+	dfm.DryRun = true
+	var logger testLog
+	dfm.Logger = logger.log
+	require.NoError(t, dfm.LinkAll(noErrorHandler))
+	require.Equal(t, []logMessage{
+		{OperationLink, ".config/new", "files", ""},
+		{OperationRemove, ".config/old", "", ""},
+	}, logger.messages)
+}
+
+func TestRemoveMissingSibling(t *testing.T) {
+	fs := newFs(emptyConfig, []string{
+		"/home/test/dotfiles/files/.config/one",
+		"/home/test/dotfiles/files/.config/two",
+		"/home/test/dotfiles/files/.local/missing",
+	})
+	dfm := newDfm(t, fs)
+	initialSync(t, dfm)
+	require.NoError(t, fs.Remove(dfm.TargetPath(".config/two")))
+	require.NoError(t, fs.Remove(dfm.TargetPath(".local/missing")))
+
+	for _, dryRun := range []bool{true, false} {
+		dfm = newDfm(t, fs)
+		dfm.DryRun = dryRun
+		var logger testLog
+		dfm.Logger = logger.log
+		require.NoError(t, dfm.RemoveFiles([]string{".config/one", ".local/missing"}))
+		require.Len(t, logger.messages, 3)
+		require.Equal(t, ".config/one", logger.messages[0].relative)
+		require.Equal(t, ".config/", logger.messages[1].relative)
+		require.Equal(t, ".local/missing", logger.messages[2].relative)
+	}
 }
 
 func TestIsActiveRepo(t *testing.T) {

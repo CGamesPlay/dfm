@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -19,8 +20,8 @@ const (
 	OperationLink = "linked"
 	// OperationCopy means a file was copied from a repo to the target.
 	OperationCopy = "copied"
-	// OperationRemove means a file was removed from the target. If there was an
-	// error removing the file, reason will describe it.
+	// OperationRemove means a file or directory was removed from the target.
+	// Directory names end in a slash. If there was an error, reason describes it.
 	OperationRemove = "removed"
 	// OperationSkip means a file was not copied/linked to the target. The
 	// reason will be the original error, even though the ErrorHandler
@@ -328,7 +329,17 @@ func (dfm *Dfm) runSync(
 		}
 		dfm.Config.manifest = nextManifest
 	} else {
-		dfm.autoclean(nextManifest)
+		// During a dry run the synced files may not be on disk yet.
+		var keepDirs map[string]bool
+		if dfm.DryRun {
+			keepDirs = make(map[string]bool)
+			for filename := range nextManifest {
+				for dir := path.Dir(filename); dir != "." && !keepDirs[dir]; dir = path.Dir(dir) {
+					keepDirs[dir] = true
+				}
+			}
+		}
+		dfm.autoclean(nextManifest, keepDirs)
 	}
 
 	if saveErr := dfm.saveConfig(); saveErr != nil {
@@ -418,7 +429,7 @@ func (dfm *Dfm) RemoveFiles(inputFilenames []string) error {
 			delete(nextManifest, filename)
 		}
 	}
-	dfm.autoclean(nextManifest)
+	dfm.autoclean(nextManifest, nil)
 	if saveErr := dfm.saveConfig(); saveErr != nil {
 		return saveErr
 	}
@@ -428,7 +439,7 @@ func (dfm *Dfm) RemoveFiles(inputFilenames []string) error {
 // RemoveAll removes all tracked files from the target directory.
 func (dfm *Dfm) RemoveAll() error {
 	nextManifest := map[string]bool{}
-	dfm.autoclean(nextManifest)
+	dfm.autoclean(nextManifest, nil)
 	if saveErr := dfm.saveConfig(); saveErr != nil {
 		return saveErr
 	}
@@ -458,7 +469,7 @@ func (dfm *Dfm) EjectFiles(inputFilenames []string, errorHandler ErrorHandler) e
 
 // autoclean will remove all synced files from the target directory except those
 // that are listed in nextManifest. The manifest will be updated but not saved.
-func (dfm *Dfm) autoclean(nextManifest map[string]bool) {
+func (dfm *Dfm) autoclean(nextManifest, keepDirs map[string]bool) {
 	var toRemove []string
 	for filename := range dfm.Config.manifest {
 		_, needed := nextManifest[filename]
@@ -467,15 +478,27 @@ func (dfm *Dfm) autoclean(nextManifest map[string]bool) {
 		}
 	}
 	sort.Strings(toRemove)
+
+	// Remember which entries would already be gone on a real run.
+	var removed map[string]bool
+	if dfm.DryRun {
+		removed = make(map[string]bool)
+	}
 	for _, filename := range toRemove {
 		var err error
-		if !dfm.DryRun {
+		var directories []string
+		if dfm.DryRun {
+			removed[filename] = true
+		} else {
 			err = RemoveFile(dfm.fs, dfm.TargetPath(filename))
-			if err == nil {
-				err = CleanDirectories(dfm.fs, path.Dir(dfm.TargetPath(filename)), dfm.Config.targetPath)
-			}
+		}
+		if err == nil {
+			directories, err = dfm.cleanDirectories(filename, removed, keepDirs)
 		}
 		dfm.log(OperationRemove, filename, "", err)
+		for _, dir := range directories {
+			dfm.log(OperationRemove, dir+"/", "", nil)
+		}
 		if err == nil || os.IsNotExist(err) {
 			delete(dfm.Config.manifest, filename)
 		}
@@ -483,4 +506,42 @@ func (dfm *Dfm) autoclean(nextManifest map[string]bool) {
 	for filename := range nextManifest {
 		dfm.Config.manifest[filename] = true
 	}
+}
+
+// cleanDirectories removes empty parents of a removed file, stopping at the
+// target directory. In a dry run only entries already reported as removed
+// can be ignored when checking a directory.
+func (dfm *Dfm) cleanDirectories(filename string, removed, keepDirs map[string]bool) ([]string, error) {
+	var directories []string
+	for dir := path.Dir(filename); dir != "." && filepath.IsLocal(dir) && !keepDirs[dir]; dir = path.Dir(dir) {
+		entries, err := afero.ReadDir(dfm.fs, dfm.TargetPath(dir))
+		if err != nil {
+			return directories, err
+		}
+		if dfm.DryRun {
+			// If the file was already missing, a real removal would fail
+			// and leave its parent alone. Include dangling symlinks.
+			found := false
+			for _, entry := range entries {
+				child := path.Join(dir, entry.Name())
+				if !removed[child] {
+					return directories, nil
+				}
+				if child == filename {
+					found = true
+				}
+			}
+			if !found {
+				break
+			}
+			removed[dir] = true
+		} else if len(entries) > 0 {
+			break
+		} else if err := dfm.fs.Remove(dfm.TargetPath(dir)); err != nil {
+			return directories, err
+		}
+		directories = append(directories, dir)
+		filename = dir
+	}
+	return directories, nil
 }

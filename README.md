@@ -53,6 +53,8 @@ dfm link
 
 `dfm link` will scan `~/dotfiles/files` and create symlinks in your home folder for each file found. If you have removed files from the repository, running `dfm link` again will automatically delete those broken symlinks.
 
+When cleanup removes an empty directory, dfm prints its name with a trailing slash (for example, `removed .config/fish/`). Use `--dry-run` to preview these removals without changing the target directory.
+
 ## Usage Guide
 
 dfm includes a help command that explains all available options. Run one of these to learn more:

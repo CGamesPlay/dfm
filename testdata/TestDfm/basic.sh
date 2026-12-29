@@ -31,8 +31,10 @@ dfm link
 
 banner "Removing a config file"
 rm -rf dfmdir/files/.ssh
+dfm link --dry-run
+[ -L test_home/.ssh/config ] || fail 'dry-run removed .ssh/config'
 dfm link
-[ ! -e test_home/.ssh/config ] || fail '.ssh/config was not removed'
+[ ! -d test_home/.ssh ] || fail '.ssh was not removed'
 
 banner "Importing with add"
 mkdir -p test_home/.config/fish
