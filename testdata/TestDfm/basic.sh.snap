@@ -18,8 +18,12 @@ $ dfm link
 files/.ssh/config -> /test/test_home/.ssh/config
 
 # Removing a config file
+$ dfm link --dry-run
+removed .ssh/config
+removed .ssh/
 $ dfm link
 removed .ssh/config
+removed .ssh/
 
 # Importing with add
 $ dfm add test_home/.config
@@ -34,3 +38,5 @@ files/.config/fish/config.fish -> /test/test_home/.config/fish/config.fish
 $ dfm remove
 removed .bashrc
 removed .config/fish/config.fish
+removed .config/fish/
+removed .config/
